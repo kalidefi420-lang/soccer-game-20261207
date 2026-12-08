@@ -1,113 +1,105 @@
-// Sunset Showdown — synthesised sounds, no audio files. One job: turn
-// match events into short WebAudio sounds (kick, pass, save, whistle,
-// crowd cheer, goal jingle). Silent until the first user gesture wakes
-// the audio context, and silent forever when audio is unavailable.
-export function createAudio() {
-  let ctx = null;
-  let master = null;
+// Sunset Showdown — synthesised sounds.
+//
+// Every sound is a few WebAudio oscillators and filtered noise, made
+// at run time. No audio files, no network. All calls are safe before
+// the audio context exists (first user gesture creates it) and safe
+// when sound is off.
+let ctx = null;
+let muted = false;
 
-  function ensure() {
-    if (ctx) {
-      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-      return ctx;
-    }
+export function unlockAudio() {
+  if (!ctx) {
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return null;
       ctx = new AC();
-      master = ctx.createGain();
-      master.gain.value = 0.35;
-      master.connect(ctx.destination);
-    } catch {
+    } catch (e) {
       ctx = null;
     }
-    return ctx;
   }
+  if (ctx && ctx.state === 'suspended') ctx.resume();
+}
 
-  /** A short filtered-noise burst (crowd, thump, whistle breath). */
-  function noiseBurst(seconds, filterFreq, gainValue, when = 0) {
-    const ac = ensure();
-    if (!ac) return;
-    try {
-      const dur = Math.max(0.05, seconds);
-      const buffer = ac.createBuffer(1, Math.ceil(ac.sampleRate * dur), ac.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < data.length; i += 1) data[i] = Math.random() * 2 - 1;
-      const src = ac.createBufferSource();
-      src.buffer = buffer;
-      const filter = ac.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.value = filterFreq;
-      filter.Q.value = 0.8;
-      const gain = ac.createGain();
-      const t = ac.currentTime + when;
-      gain.gain.setValueAtTime(gainValue, t);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
-      src.connect(filter);
-      filter.connect(gain);
-      gain.connect(master);
-      src.start(t);
-      src.stop(t + dur);
-    } catch {
-      // Audio must never break the game.
-    }
+export function setMuted(m) {
+  muted = m;
+}
+
+function tone(freq, dur, type, gain, slideTo) {
+  if (!ctx || muted) return;
+  const t0 = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  const g = ctx.createGain();
+  osc.type = type || 'sine';
+  osc.frequency.setValueAtTime(freq, t0);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+  g.gain.setValueAtTime(gain || 0.2, t0);
+  g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+  osc.connect(g);
+  g.connect(ctx.destination);
+  osc.start(t0);
+  osc.stop(t0 + dur + 0.02);
+}
+
+function noise(dur, gain, filterFreq, type) {
+  if (!ctx || muted) return;
+  const t0 = ctx.currentTime;
+  const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const filter = ctx.createBiquadFilter();
+  filter.type = type || 'bandpass';
+  filter.frequency.value = filterFreq || 1200;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(gain || 0.2, t0);
+  g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+  src.connect(filter);
+  filter.connect(g);
+  g.connect(ctx.destination);
+  src.start(t0);
+}
+
+// A boot: low thump plus a short noise crack, louder with power.
+export function kickSound(power) {
+  tone(150, 0.12, 'sine', 0.25 + power * 0.25, 60);
+  noise(0.08, 0.12 + power * 0.15, 900);
+}
+
+// A pass: one short bright blip.
+export function passSound() {
+  tone(620, 0.07, 'triangle', 0.14, 880);
+}
+
+// A save: a dull glove thud.
+export function saveSound() {
+  tone(110, 0.14, 'sine', 0.3, 55);
+  noise(0.1, 0.16, 500, 'lowpass');
+}
+
+// A whistle: two-tone pea whistle, count = blows.
+export function whistleSound(blows) {
+  const n = blows || 1;
+  for (let i = 0; i < n; i++) {
+    setTimeout(() => tone(2350, 0.22, 'square', 0.06), i * 260);
+    setTimeout(() => tone(2350, 0.22, 'square', 0.05), i * 260 + 130);
   }
+}
 
-  /** A plain oscillator tone with a pitch slide and a fade. */
-  function tone(freqFrom, freqTo, seconds, type, gainValue, when = 0) {
-    const ac = ensure();
-    if (!ac) return;
-    try {
-      const osc = ac.createOscillator();
-      osc.type = type;
-      const t = ac.currentTime + when;
-      osc.frequency.setValueAtTime(freqFrom, t);
-      osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqTo), t + seconds);
-      const gain = ac.createGain();
-      gain.gain.setValueAtTime(gainValue, t);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + seconds);
-      osc.connect(gain);
-      gain.connect(master);
-      osc.start(t);
-      osc.stop(t + seconds + 0.02);
-    } catch {
-      // Audio must never break the game.
-    }
-  }
+// The crowd: a filtered-noise swell that rises and falls.
+export function cheerSound(big) {
+  noise(big ? 1.6 : 0.9, big ? 0.32 : 0.18, 1400);
+  if (big) setTimeout(() => noise(1.0, 0.2, 1800), 250);
+}
 
-  return {
-    /** Wake the context from a user gesture (Enter, click, first key). */
-    unlock() {
-      ensure();
-    },
-    kick() {
-      tone(150, 48, 0.12, 'sine', 0.9);
-      noiseBurst(0.08, 900, 0.35);
-    },
-    pass() {
-      tone(320, 210, 0.07, 'triangle', 0.35);
-    },
-    save() {
-      noiseBurst(0.25, 1400, 0.4);
-      tone(220, 140, 0.15, 'square', 0.18);
-    },
-    /** One blast, or three for full time. */
-    whistle(fullTime) {
-      const blasts = fullTime ? [0, 0.35, 0.7] : [0];
-      for (const when of blasts) {
-        tone(2350, 2250, 0.28, 'square', 0.12, when);
-        noiseBurst(0.28, 2600, 0.1, when);
-      }
-    },
-    /** The crowd swells for a second and a half. */
-    cheer() {
-      noiseBurst(1.5, 800, 0.55);
-      noiseBurst(1.1, 1400, 0.3, 0.1);
-    },
-    /** Four rising notes after a goal. */
-    goalJingle() {
-      const notes = [523, 659, 784, 1047];
-      notes.forEach((freq, i) => tone(freq, freq, 0.22, 'triangle', 0.3, i * 0.11));
-    },
-  };
+// A goal jingle: four rising notes.
+export function goalSound() {
+  const notes = [523, 659, 784, 1047];
+  notes.forEach((f, i) => setTimeout(() => tone(f, 0.22, 'triangle', 0.2), i * 110));
+  cheerSound(true);
+}
+
+// A foul: one sharp single blast.
+export function foulSound() {
+  tone(2350, 0.35, 'square', 0.07);
 }

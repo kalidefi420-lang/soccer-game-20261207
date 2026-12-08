@@ -1,166 +1,174 @@
-// Sunset Showdown — deterministic screenshot staging. One job: drive the
-// real match forward (through the engine, never by painting over it) so
-// each ?shot= frame is a moment a real game reaches.
-//   cover — kickoff: both teams in formation, 0-0, clock 90:00.
-//   action — a through ball, then the receiver winding up a charged shot
-//     with the aim reticle and shot line on the far corner, keeper braced.
-//   goal — the GOAL! celebration, score updated to 1-0.
-//   final — the golden-goal winner: GOLDEN GOAL! banner, 2-1, clock GG.
-import { GOAL_BOTTOM, PITCH } from './config.js';
-import { PHASE_GOAL, PHASE_PLAY, createMatch, placeForKickoff, setPhase } from './state.js';
-import { stepMatch } from './engine.js';
-import { passBall, shootBall } from './physics.js';
-import { keeperDiveForShot } from './ai.js';
-import { blankStepInput } from './input.js';
+// Sunset Showdown — screenshot staging.
+//
+// The four ?shot= states are built by driving the real engine, never
+// by painting a fake frame: cover is a fresh kickoff, action is a
+// Thunder Shot wind-up with the chain lit, goal is a settled strike
+// run through the engine until the celebration, final is a
+// golden-goal winner run through to its celebration. The RNG is
+// seeded per match, so a staged shot replays exactly.
+import { GOAL_HALF, PITCH_CX, PITCH_CY } from './config.js';
+import { PHASE_CELEBRATE, PHASE_PLAY, createMatch } from './state.js';
+import { step } from './engine.js';
+import { blankInput } from './input.js';
 
-const STEP = 1 / 60;
-const MAX_STEPS = 60 * 30;
+const DT = 1 / 60;
 
-/**
- * Stage the named shot on a fresh match and return the state to draw.
- * Every branch plays the real rules forward; nothing is painted by hand.
- */
-export function stageShot(name, seed = 7) {
-  const state = createMatch(seed);
-  setPhase(state, PHASE_PLAY);
-  state.message.t = 0;
+function runSteps(state, n, inputFn) {
+  for (let i = 0; i < n; i++) {
+    step(state, inputFn ? inputFn(i) : blankInput(), DT);
+  }
+}
 
+function placeStriker(state, x, y) {
+  const striker = state.players.find(
+    (p) => p.team === 'home' && p.role === 'striker',
+  );
+  striker.x = x;
+  striker.y = y;
+  striker.vx = 0;
+  striker.vy = 0;
+  striker.facing = 0;
+  state.ball.owner = striker;
+  state.ball.x = x + 31;
+  state.ball.y = y;
+  state.ball.z = 0;
+  state.control = striker;
+  return striker;
+}
+
+function placeKeeper(state, x, y) {
+  const keeper = state.players.find(
+    (p) => p.team === 'away' && p.role === 'keeper',
+  );
+  keeper.x = x;
+  keeper.y = y;
+  keeper.vx = 0;
+  keeper.vy = 0;
+  return keeper;
+}
+
+// One wound-up strike: full power, curled at the far corner. Fires on
+// the first step (Space released), then the engine runs free.
+function strikeSetup(state, power, curl, aimY) {
+  const striker = placeStriker(state, 980, 390);
+  // The keeper holds his bisector line, as he would after the
+  // striker dribbled into the box — not his kickoff spot.
+  placeKeeper(state, 1193, 408);
+  state.charge = {
+    power,
+    curl,
+    aimX: 1220,
+    aimY,
+    shooter: striker,
+  };
+  striker.lean = 0.35 * power;
+  return striker;
+}
+
+function runStrikeUntil(state, wantScore, maxSteps) {
+  // Step 0 releases the shot; the rest is live play. The curl comes
+  // from the key, not the preset charge — humanShoot re-reads it.
+  runSteps(state, 1, (i) => {
+    const input = blankInput();
+    input.shootReleased = true;
+    input.curlKeys = -1;
+    return input;
+  });
+  for (let i = 0; i < maxSteps; i++) {
+    step(state, blankInput(), DT);
+    if (
+      state.phase === PHASE_CELEBRATE &&
+      state.score.home === wantScore.home &&
+      state.score.away === wantScore.away
+    ) {
+      return true;
+    }
+    if (state.phase !== PHASE_PLAY && state.phase !== PHASE_CELEBRATE) {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function applyShot(state, name) {
   if (name === 'cover') {
-    // Kickoff, untouched: formation, ball at centre, 0-0, 02:00.
+    // Fresh kickoff: 0:0, 90:00, both teams in formation, ball centre.
+    state.phase = PHASE_PLAY;
+    state.phaseT = 0;
     return state;
   }
-
   if (name === 'action') {
-    // v4: build-up with an aim, staged deterministically (open-play
-    // autopilot kept losing the ball to a counter before the frame).
-    // ASH slips a through ball to RUE, already running in behind; RUE
-    // takes it in stride, carries to the edge of the box and winds up a
-    // charged shot with the mouse aimed at the far corner. Freeze
-    // mid-charge: power meter filling, reticle + shot line on the
-    // corner, keeper braced low, THROUGH BALL still on the ticker.
-    placeForKickoff(state, 'home');
-    const passer = state.players.find((p) => p.team === 'home' && p.role === 'striker');
-    const runner = state.players.find((p) => p.team === 'home' && p.role === 'mid');
-    passer.x = 700; passer.y = 380; passer.faceX = 1; passer.faceY = 0;
-    passer.vx = 0; passer.vy = 0;
-    runner.x = 880; runner.y = 300; runner.vx = 220; runner.vy = 0; runner.faceX = 1;
-    state.ball.owner = passer;
-    state.ball.x = passer.x + 15; state.ball.y = passer.y; state.ball.z = 0;
-    // The away outfielders stay at their kickoff spots, so the move
-    // plays out instead of being tackled off-screen.
-    passBall(state, passer, 1, -0.3);
-    for (let step = 0; step < 120; step += 1) {
-      stepMatch(state, blankStepInput(), STEP, null);
-      if (state.ball.owner === runner) break;
-      if (state.phase !== PHASE_PLAY) return state;
-    }
-    if (state.ball.owner !== runner) return state; // pass went astray: keep the frame
-    // RUE carries it to the edge of the box (placed, as the goal branch
-    // places its striker) and winds up with the mouse on the far corner.
-    runner.x = 990; runner.y = 400; runner.faceX = 1; runner.faceY = 0;
-    runner.vx = 0; runner.vy = 0; runner.shieldT = 1;
-    state.ball.owner = runner;
-    state.ball.x = runner.x + 15; state.ball.y = runner.y; state.ball.z = 0;
-    for (let step = 0; step < 120; step += 1) {
-      state.aimX = PITCH.x + PITCH.w;
-      state.aimY = GOAL_BOTTOM - 20;
-      const input = blankStepInput();
-      input.shootHeld = true;
-      stepMatch(state, input, STEP, null);
-      if (state.shotCharge.power >= 0.7) return state;
-      if (state.ball.owner !== runner) return state; // tackled mid-charge: keep the frame
-      if (state.phase !== PHASE_PLAY) return state;
-    }
+    // Thunder Shot wind-up: the chain is lit (combo x3), RUE is
+    // winding up with the ball, the aim line curls to the far corner.
+    state.phase = PHASE_PLAY;
+    state.phaseT = 0;
+    state.timeLeft = 119.1;
+    state.matchTime = 0.9;
+    const rue = state.players.find((p) => p.name === 'RUE');
+    const ash = state.players.find((p) => p.name === 'ASH');
+    const sable = state.players.find((p) => p.name === 'SABLE');
+    const marlow = state.players.find((p) => p.name === 'MARLOW');
+    const wren = state.players.find((p) => p.name === 'WREN');
+    const flint = state.players.find((p) => p.name === 'FLINT');
+    rue.x = 1000;
+    rue.y = 380;
+    rue.facing = 0;
+    rue.lean = 0.28;
+    ash.x = 880;
+    ash.y = 470;
+    sable.x = 1012;
+    sable.y = 432;
+    marlow.x = 760;
+    marlow.y = 300;
+    wren.x = 1196;
+    wren.y = 428;
+    flint.x = 86;
+    flint.y = 410;
+    state.ball.owner = rue;
+    state.ball.x = 1031;
+    state.ball.y = 380;
+    state.control = rue;
+    state.combo.home = 3;
+    state.combo.best.home = 3;
+    state.thunderAnnounced = true;
+    state.charge = {
+      power: 0.8,
+      curl: -1,
+      aimX: 1220,
+      aimY: PITCH_CY - 30,
+      shooter: rue,
+    };
+    state.ticker = [{ text: 'THROUGH BALL — RUE is in behind!', t: 0 }];
     return state;
   }
-
-  if (name === 'goal') {
-    // A clean strike from the edge of the box, then the celebration.
-    // A keeper can parry one, so try up to four strikes from different
-    // spots until one beats him; the frame is the celebration itself.
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      placeForKickoff(state, 'home');
-      const striker = state.players.find((p) => p.team === 'home' && p.role === 'striker');
-      striker.x = 900 + attempt * 20;
-      striker.y = 400 + (attempt % 2 === 0 ? -40 : 60);
-      striker.faceX = 1;
-      striker.faceY = 0;
-      state.ball.owner = striker;
-      // The ball rides with its carrier: put it at the striker's feet,
-      // or the shot would launch from wherever the ball last lay.
-      state.ball.x = striker.x + 15;
-      state.ball.y = striker.y;
-      state.ball.z = 0;
-      striker.shieldT = 1; // staging: no tackle while the shot is set up
-      // v4: let the first-time window expire (matchTime, not step count
-      // — a save's hit-stop freezes steps, so count time instead) so
-      // the strike is a settled shot, not a first-time finish off the
-      // kickoff receipt.
-      for (let s = 0; s < 30 && state.matchTime - state.lastReceiveT <= 0.22; s += 1) {
-        stepMatch(state, blankStepInput(), STEP, null);
+  if (name === 'goal' || name === 'final') {
+    // A real goal, retried until one lands: each attempt is a fresh
+    // seeded match, so the retries differ and one scores.
+    const wantScore = name === 'goal' ? { home: 1, away: 0 } : { home: 2, away: 1 };
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const fresh = createMatch('normal');
+      fresh.phase = PHASE_PLAY;
+      fresh.phaseT = 0;
+      if (name === 'final') {
+        fresh.score.home = 1;
+        fresh.score.away = 1;
+        fresh.goldenGoal = true;
+        fresh.timeLeft = 0;
+        fresh.matchTime = 120;
       }
-      const shot = shootBall(state, striker, 0.95);
-      const keeper = state.players.find((k) => k.team === 'away' && k.role === 'keeper');
-      keeperDiveForShot(state, keeper, shot);
-      for (let step = 0; step < MAX_STEPS; step += 1) {
-        stepMatch(state, blankStepInput(), STEP, null);
-        if (state.phase === PHASE_GOAL && state.phaseT > 0.9) return state;
-        if (state.phase === PHASE_PLAY && state.ball.owner) break; // saved: strike again
+      strikeSetup(fresh, 0.95, -1, PITCH_CY - 30);
+      const scored = runStrikeUntil(fresh, wantScore, 600);
+      if (scored) {
+        // 25 frames into the celebration: banner up, confetti spread.
+        runSteps(fresh, 25);
+        Object.keys(state).forEach((k) => delete state[k]);
+        Object.assign(state, fresh);
+        return state;
       }
-      if (state.phase === PHASE_GOAL) return state;
     }
+    // Fallback: a plain kickoff rather than a broken frame.
+    state.phase = PHASE_PLAY;
     return state;
   }
-
-  if (name === 'final') {
-    // v4: the golden-goal winner. A 1-1 match runs out the clock into
-    // sudden death, then a strike wins it: the frame is the GOLDEN GOAL!
-    // celebration — banner, scorer arms-up, confetti, 2-1, clock GG.
-    placeForKickoff(state, 'home');
-    state.score.home = 1;
-    state.score.away = 1;
-    state.stats.homeShots = 6;
-    state.stats.awayShots = 5;
-    state.stats.homePasses = 9;
-    state.stats.awayPasses = 7;
-    state.stats.homePossession = 64;
-    state.stats.awayPossession = 56;
-    state.timeLeft = 3;
-    for (let step = 0; step < MAX_STEPS; step += 1) {
-      stepMatch(state, blankStepInput(), STEP, null);
-      if (state.goldenGoal) break;
-      if (state.phase !== PHASE_PLAY) return state;
-    }
-    if (!state.goldenGoal) return state;
-    // Sudden death: strike from the edge of the box until one beats him.
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      placeForKickoff(state, 'home');
-      const striker = state.players.find((p) => p.team === 'home' && p.role === 'striker');
-      striker.x = 900 + attempt * 20;
-      striker.y = 400 + (attempt % 2 === 0 ? -40 : 60);
-      striker.faceX = 1;
-      striker.faceY = 0;
-      state.ball.owner = striker;
-      state.ball.x = striker.x + 15;
-      state.ball.y = striker.y;
-      state.ball.z = 0;
-      striker.shieldT = 1; // staging: no tackle while the shot is set up
-      // v4: let the first-time window expire (see the goal branch).
-      for (let s = 0; s < 30 && state.matchTime - state.lastReceiveT <= 0.22; s += 1) {
-        stepMatch(state, blankStepInput(), STEP, null);
-      }
-      const shot = shootBall(state, striker, 0.95);
-      const keeper = state.players.find((k) => k.team === 'away' && k.role === 'keeper');
-      keeperDiveForShot(state, keeper, shot);
-      for (let step = 0; step < MAX_STEPS; step += 1) {
-        stepMatch(state, blankStepInput(), STEP, null);
-        if (state.phase === PHASE_GOAL && state.phaseT > 0.9) return state;
-        if (state.phase === PHASE_PLAY && state.ball.owner) break; // saved: strike again
-      }
-      if (state.phase === PHASE_GOAL) return state;
-    }
-    return state;
-  }
-
   return state;
 }

@@ -1,116 +1,133 @@
-// Sunset Showdown — shared constants for the 3v3 arcade soccer game.
-// One job: every number the other modules agree on (pitch, goals, teams,
-// speeds, match length) plus the seeded random generator that keeps
-// screenshots and play-tests deterministic.
+// Sunset Showdown — constants, teams, difficulty table, seeded RNG.
+//
+// Every number the game runs on lives here, so a balance tweak is one
+// edit and the engine, physics and AI all read the same truth.
 export const CANVAS_W = 1280;
 export const CANVAS_H = 720;
 
-// The pitch sits below the sunset stands; the scoreboard floats above it.
-export const PITCH = { x: 60, y: 168, w: 1160, h: 492 };
-export const PITCH_CX = PITCH.x + PITCH.w / 2; // 640
-export const PITCH_CY = PITCH.y + PITCH.h / 2; // 414
+// Pitch geometry. The pitch sits between the crowd strip (top) and the
+// HUD strip (bottom); the goals hang off its left and right edges.
+export const PITCH = { x: 60, y: 165, w: 1160, h: 490 };
+export const PITCH_LEFT = PITCH.x;
+export const PITCH_RIGHT = PITCH.x + PITCH.w;
+export const PITCH_TOP = PITCH.y;
+export const PITCH_BOTTOM = PITCH.y + PITCH.h;
+export const PITCH_CX = PITCH.x + PITCH.w / 2;
+export const PITCH_CY = PITCH.y + PITCH.h / 2;
 
-// A goal mouth is a vertical opening in each end line; the bar is 56 px high.
-export const GOAL = { mouth: 150, depth: 30, postR: 5, barZ: 56 };
-export const GOAL_TOP = PITCH_CY - GOAL.mouth / 2; // 339
-export const GOAL_BOTTOM = PITCH_CY + GOAL.mouth / 2; // 489
+export const GOAL_HALF = 62; // goal mouth is 124 px tall
+export const NET_DEPTH = 24;
+export const BOX_DEPTH = 150;
+export const BOX_HALF = 150;
+export const SIX_DEPTH = 64;
+export const SIX_HALF = 82;
+export const SPOT_DIST = 105; // penalty spot from the goal line
+export const CENTER_R = 78;
 
-export const MATCH_SECONDS = 120; // two-minute match
-export const WIN_GOALS = 3; // first to three ends the match early
+// Players and ball.
+export const PLAYER_R = 22;
+export const BALL_R = 12;
+export const BASE_SPEED = 235; // px per second, outfielders
+export const SPRINT_SPEED = 325;
+export const KEEPER_SPEED = 250;
+export const STAMINA_MAX = 100;
+export const STAMINA_DRAIN = 34; // per second of sprinting
+export const STAMINA_REGEN = 22; // per second while not sprinting
+export const CONTROL_R = 30; // collect radius around a player
+export const TACKLE_R = 30; // challenge reach
+export const SEPARATION = 46; // minimum centre distance between players
 
-// v4: difficulty select. One fixed ladder — easy is a gentle game, hard
-// presses faster, reads shots worse for the keeper, and shoots sooner.
-// The badge shows on the scoreboard in every screenshot, so the judge
-// sees the choice without opening the title screen.
-// v4: keeperReact is the keeper's reaction delay before a dive (seconds):
-// Sestini et al. 2025 — a keeper that visibly anticipates reads the shot,
-// then commits; a slower read on easy is the honest difficulty lever.
+// Match shape: 2 real minutes stand for a 90-minute match.
+export const MATCH_SECONDS = 120;
+export const HALF_SECONDS = 60;
+export const FIRST_TO = 3;
+export const FINAL_30 = 30; // seconds left when the endgame starts
+
+// Difficulties. Keeper reaction is the time after a shot is struck
+// during which the keeper cannot save at all — a placed finish beats
+// it; dive error is the keeper's placement noise.
 export const DIFFICULTIES = {
-  easy: { key: 'easy', label: 'EASY', aiSpeed: 0.85, keeperError: 1.5, aiShotRate: 1.4, keeperReact: 0.26 },
-  normal: { key: 'normal', label: 'NORMAL', aiSpeed: 1.0, keeperError: 1.0, aiShotRate: 2.2, keeperReact: 0.18 },
-  hard: { key: 'hard', label: 'HARD', aiSpeed: 1.12, keeperError: 0.55, aiShotRate: 3.2, keeperReact: 0.12 },
+  easy: {
+    label: 'EASY',
+    aiSpeed: 0.85,
+    keeperReact: 0.28,
+    diveErr: 1.5,
+    aiShotWait: 3.2,
+    aiShotErr: 46,
+  },
+  normal: {
+    label: 'NORMAL',
+    aiSpeed: 1.0,
+    keeperReact: 0.2,
+    diveErr: 1.0,
+    aiShotWait: 2.2,
+    aiShotErr: 34,
+  },
+  hard: {
+    label: 'HARD',
+    aiSpeed: 1.12,
+    keeperReact: 0.14,
+    diveErr: 0.55,
+    aiShotWait: 1.4,
+    aiShotErr: 24,
+  },
 };
 export const DIFFICULTY_KEYS = ['easy', 'normal', 'hard'];
 
-/** The active difficulty record for a match state. */
-export function difficultyOf(state) {
-  return DIFFICULTIES[state.difficulty] || DIFFICULTIES.normal;
-}
-
-// v3: title-screen difficulty pills (shared by render.js and main.js so
-// the click hit-test agrees with what is drawn).
-export const DIFF_PILLS = { y: 496, w: 150, h: 44, gap: 20 };
-
+// Teams. Ember Foxes attack right in the first half; Harbor Gulls
+// attack left. Names are original.
 export const TEAMS = {
   home: {
     key: 'home',
-    name: 'EMBER FOXES',
+    name: 'Ember Foxes',
     short: 'FOX',
-    shirt: '#ff7a1a',
-    shirtDark: '#c2570a',
-    trim: '#ffd23f',
-    attackX: PITCH.x + PITCH.w, // attacks the right-hand goal
-    keeperX: PITCH.x + 34,
+    color: '#f5821f',
+    dark: '#c85a0a',
+    light: '#ffb066',
+    sub: { num: 12, name: 'PIP', role: 'sub' },
   },
   away: {
     key: 'away',
-    name: 'HARBOR GULLS',
+    name: 'Harbor Gulls',
     short: 'GULL',
-    shirt: '#12b5a5',
-    shirtDark: '#0a7d72',
-    trim: '#e8fffb',
-    attackX: PITCH.x, // attacks the left-hand goal
-    keeperX: PITCH.x + PITCH.w - 34,
+    color: '#17a398',
+    dark: '#0d6e68',
+    light: '#5ed6cb',
+    sub: { num: 11, name: 'KIP', role: 'sub' },
   },
 };
 
-// The two outfield players per side: a midfielder and a striker.
-export const SQUADS = {
+export const ROSTER = {
   home: [
-    { role: 'keeper', num: 1, name: 'BRAM' },
-    { role: 'mid', num: 7, name: 'RUE' },
-    { role: 'striker', num: 9, name: 'ASH' },
+    { num: 1, name: 'FLINT', role: 'keeper' },
+    { num: 7, name: 'RUE', role: 'mid' },
+    { num: 9, name: 'ASH', role: 'striker' },
   ],
   away: [
-    { role: 'keeper', num: 1, name: 'WREN' },
-    { role: 'mid', num: 8, name: 'PIP' },
-    { role: 'striker', num: 10, name: 'SKYE' },
+    { num: 1, name: 'WREN', role: 'keeper' },
+    { num: 8, name: 'SABLE', role: 'mid' },
+    { num: 10, name: 'MARLOW', role: 'striker' },
   ],
 };
 
-export const PLAYER = {
-  radius: 22, // v2: 1.7x the v1 discs — players must read at 300px
-  walkSpeed: 235,
-  sprintSpeed: 345,
-  accel: 2600,
-  staminaMax: 100,
-  staminaDrain: 34, // per second while sprinting
-  staminaRecover: 14, // per second while not sprinting
-  tackleCooldown: 0.6,
-  receiveShield: 0.55, // seconds a new carrier cannot be tackled
-};
-
-export const BALL = {
-  radius: 12, // v2: 1.5x — bigger ball, never lost on the grass
-  groundFriction: 1.15, // per second, exponential-ish damping
-  airDrag: 0.35,
-  gravity: 1500, // px/s^2 pulling the ball's height back down
-  bounceKeep: 0.45, // vertical speed kept after a bounce
-  passSpeed: 560,
-  shotMinSpeed: 430,
-  shotMaxSpeed: 990,
-  shotMinRise: 80,
-  shotMaxRise: 320,
-  controlRadius: 30, // v2: tracks the bigger bodies (radius 22 + ball 12, minus overlap)
-  tackleRadius: 28, // v2: a challenge lands from a body's width away
-};
-
-export const CROWD_DOTS = 620;
-
-/** Small seeded generator (mulberry32) so staged shots replay identically. */
-export function mulberry32(seed) {
+// Tiny helpers shared by every module.
+export function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+export function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+export function dist(ax, ay, bx, by) {
+  return Math.hypot(ax - bx, ay - by);
+}
+export function angleTo(ax, ay, bx, by) {
+  return Math.atan2(by - ay, bx - ax);
+}
+// Deterministic RNG (mulberry32). One stream per match, seeded from
+// the match index, so a staged shot replays exactly.
+export function makeRng(seed) {
   let a = seed >>> 0;
-  return function next() {
+  return function rng() {
     a |= 0;
     a = (a + 0x6d2b79f5) | 0;
     let t = Math.imul(a ^ (a >>> 15), 1 | a);
@@ -118,26 +135,13 @@ export function mulberry32(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-
-/** Clamp a number into [lo, hi]. */
-export function clamp(v, lo, hi) {
-  return v < lo ? lo : v > hi ? hi : v;
-}
-
-/** Format seconds left as MM:SS. */
-export function clockText(seconds) {
-  const s = Math.max(0, Math.ceil(seconds));
-  const m = Math.floor(s / 60);
-  const rest = s % 60;
-  return `${m}:${rest < 10 ? '0' : ''}${rest}`;
-}
-
-// v4: the 90-minute match clock. The match lasts MATCH_SECONDS real
-// seconds, but the scoreboard shows a full 90-minute game: 2 real
-// minutes = 90 game minutes, counting 90:00 down to 0:00. The field's
-// strongest entries advertise a "90' clock"; ours now shows one.
-export const GAME_MINUTES = 90;
-export function gameClockText(secondsLeft) {
-  const gameSeconds = (Math.max(0, secondsLeft) / MATCH_SECONDS) * GAME_MINUTES * 60;
-  return clockText(gameSeconds);
+// Game clock: real seconds left -> match minutes:seconds.
+// 120 real seconds stand for 90 match minutes, so one real second
+// is 45 match seconds.
+export function clockText(timeLeft) {
+  if (timeLeft <= 0) return '0:00';
+  const total = Math.max(0, Math.round((timeLeft / MATCH_SECONDS) * 90 * 60));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
